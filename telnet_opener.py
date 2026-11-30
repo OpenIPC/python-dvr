@@ -130,9 +130,12 @@ def cmd_armebenv(swver):
 
 
 def cmd_telnetd(port):
+    # No -F: foreground telnetd serves exactly one session and exits
+    # when it closes — the port probe itself would kill the listener.
+    # Daemon mode detaches and survives the upgrade context.
     return {
         "Command": "Shell",
-        "Script": f"busybox telnetd -F -p {port} -l /bin/sh",
+        "Script": f"busybox telnetd -p {port} -l /bin/sh",
     }
 
 
