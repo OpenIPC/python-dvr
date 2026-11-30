@@ -142,6 +142,17 @@ self-contained `ipctool` hardware backup to an NFS share (`-b`). Note:
 the `InstallDesc` shell-injection path is **blocked on XM firmware built
 after 2020-05-07**, which affects what this tool can do on newer cameras.
 
+A second, DVR/NVR-only enable route lives in `xmtelnet.py`: the hidden
+dvrHelper listener on TCP 9530 spawns `telnetd xmforever` after an
+XM3DES challenge-response (XM's in-house LSB-first DES variant — the
+tables are textbook, the bit-cell convention is not; see the module
+docstring and the KAT in `self_test()`). `telnet_opener.py` probes 9530
+first and prefers it when present (no reboot, no DVRIP credentials).
+Two firmware properties to respect: a single wrong OEM password
+permanently disables the listener until reboot (never blind-retry),
+and a reachable WAN (pings to 114.114.114.114/8.8.8.8/180.76.76.76
+succeeding) makes the gate answer `Refuse:Internet`.
+
 ## Conventions when extending
 
 - Protocol/wire changes belong in `dvrip.py`; mirror into

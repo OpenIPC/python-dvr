@@ -669,14 +669,45 @@ python3 telnet_opener.py 10.0.0.10 -b --nfs 10.0.0.1:/srv/ipctool
 # Manual: just enable telnet (camera reboots once).
 python3 telnet_opener.py 10.0.0.10
 
-# Manual: open a non-persistent shell on port 4321 (no reboot).
+# Manual: open a shell with no reboot -- port 4321 via InstallDesc on
+# cameras; on DVRs/NVRs the 9530 gate (below) opens port 23 instead.
 python3 telnet_opener.py 10.0.0.10 -t
 ```
 
 Default telnet credentials on Xiongmai stock firmware are `root` / `xmhdipc`.
 Firmware built from 2021 on (e.g. `HI3516EV300_85H50AI` `000529B2` build
 2021-03-03, and a 2024 `GK7201V200` build) uses `root` / `Hp#!8CocD_g` instead;
-the tool tries both.
+the tool tries both. NVRs opened through the 9530 gate (below) ask for
+`root` / `xc3511` — that, too, is tried automatically.
+
+### The dvrHelper gate (port 9530): telnet with no reboot and no DVRIP login
+
+XM DVR/NVR firmware also ships `dvrHelper` — a hidden listener on TCP port
+9530 that starts `telnetd xmforever` (root on port 23) for any caller that
+answers its XM3DES challenge-response with the right OEM password
+(default `2wj9fsa2`, or the first 8 bytes of `/mnt/custom/TelnetOEMPasswd`
+on customized units). `telnet_opener.py` probes for this listener first
+and prefers it when present: no reboot, no credentials, and it works on
+NVR firmware where the SkipCheck exploit is unavailable:
+
+```sh
+# Any mode -- no flags, -t, or -b/--backup -- tries the gate first and
+# only falls back to the reboot route on gate-less devices.
+python3 telnet_opener.py 10.0.0.10
+```
+
+Details live in `xmtelnet.py` (`python3 xmtelnet.py <ip>` also runs the
+handshake standalone). Two caveats from the firmware:
+
+* **One wrong OEM password kills the 9530 listener until the device
+  reboots** — it exits, no respawn. Wrong answers are never retried
+  automatically; pass `--xm-passwd` if your unit is customized.
+* While the device can ping `114.114.114.114` / `8.8.8.8` / `180.76.76.76`,
+  the gate answers `Refuse:Internet` and keeps the listener alive (a
+  blocked WAN makes it proceed). That state is retryable.
+
+Verified on an `NBD6804T-F` (HI3520DV200 DVR) both on hardware and on a
+QEMU digital twin of its stock firmware.
 
 `-b/--backup` is self-contained and exits 0 / non-0 for use in scripts and
 agentic automation. It checks for telnet on port 23 — if closed, it runs
