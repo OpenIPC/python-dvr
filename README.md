@@ -669,7 +669,8 @@ python3 telnet_opener.py 10.0.0.10 -b --nfs 10.0.0.1:/srv/ipctool
 # Manual: just enable telnet (camera reboots once).
 python3 telnet_opener.py 10.0.0.10
 
-# Manual: open a non-persistent shell on port 4321 (no reboot).
+# Manual: open a shell with no reboot -- port 4321 via InstallDesc on
+# cameras; on DVRs/NVRs the 9530 gate (below) opens port 23 instead.
 python3 telnet_opener.py 10.0.0.10 -t
 ```
 
@@ -690,8 +691,9 @@ and prefers it when present: no reboot, no credentials, and it works on
 NVR firmware where the SkipCheck exploit is unavailable:
 
 ```sh
-# Works the same with -b/--backup and with no flags at all.
-python3 telnet_opener.py 10.0.0.10 -t
+# Any mode -- no flags, -t, or -b/--backup -- tries the gate first and
+# only falls back to the reboot route on gate-less devices.
+python3 telnet_opener.py 10.0.0.10
 ```
 
 Details live in `xmtelnet.py` (`python3 xmtelnet.py <ip>` also runs the

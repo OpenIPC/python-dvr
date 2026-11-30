@@ -145,8 +145,13 @@ def enable_telnet_via_9530(host_ip, passwd=xmtelnet.XM9530_PASSWD,
         # bad-digest rule fired (9530 dead until reboot, also printed).
         # Do not retry from here, whatever the reason.
         return None
+    # dvrHelper spawns `telnetd xmforever` on the vendor default telnet
+    # port (23) -- probe it explicitly even when --ports customizes the
+    # list (a list without 23 must not discard a working gate), then
+    # the user's ports (some OEM variants move telnetd).
+    candidates = [23] + [p for p in ports if p not in (23, XM_TELNETD_PORT)]
     telnet_port = next(
-        (p for p in ports if p != XM_TELNETD_PORT and check_port(host_ip, p)),
+        (p for p in candidates if check_port(host_ip, p)),
         None)
     if telnet_port:
         print(f"Telnet open on {host_ip}:{telnet_port} "
@@ -379,6 +384,15 @@ def open_telnet(host_ip, port, **kwargs):
             return True
         return enable_telnet_via_dvrip(host_ip, user=user, password=password,
                                        ports=ports) is not None
+
+    # make_telnet (-t): still prefer the no-reboot dvrHelper gate when
+    # the device has it -- same root shell, but no InstallDesc upload
+    # and no DVRIP credentials; InstallDesc port 4321 remains the
+    # fallback for gate-less cameras.
+    opened = enable_telnet_via_9530(host_ip, passwd=xm_passwd, ports=ports)
+    if opened:
+        print(f"Now use 'telnet {host_ip} {opened}' to login")
+        return True
 
     cam = DVRIPCam(host_ip, user=user, password=password)
     if not cam.login():

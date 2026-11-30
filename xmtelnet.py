@@ -64,7 +64,6 @@ Stdlib only (Python 3.6+, like the rest of this repo).
 
 import socket
 import sys
-import time
 
 XM9530_PORT = 9530
 XM9530_PASSWD = b"2wj9fsa2"
@@ -195,10 +194,16 @@ def _block(data8, sched, enc):
 
 
 def _schedules(rand, passwd):
-    key = rand + passwd          # dvrHelper: sprintf("%s%s", randNum, passwd)
-    if len(key) > 8:              # byte_E00DD flag in sub_2BB28
+    """dvrHelper (sub_2BB28) builds the key material in a fixed 16-byte
+    buffer: zeroed first, then filled with randNum + passwd truncated to
+    16 total; the 3DES path is taken when the combined key exceeds 8
+    bytes. The zero padding matters for OEM passwords shorter than 8
+    bytes -- slicing without it would only see the short tail."""
+    combined = rand + passwd    # dvrHelper: sprintf("%s%s", randNum, passwd)
+    key = (combined + b"\x00" * 16)[:16]
+    if len(combined) > 8:       # byte_E00DD flag in sub_2BB28
         return _key_schedule(key[:8]), _key_schedule(key[8:16]), True
-    return _key_schedule(rand), None, False
+    return _key_schedule(key[:8]), None, False
 
 
 def xm_digest(rand, passwd):
@@ -256,6 +261,22 @@ def self_test():
         plain += d
     if plain != CMD_PLAINTEXT:
         raise AssertionError("XM3DES round-trip failed")
+    # Short OEM passwords must not crash (the vendor zero-pads the
+    # combined key to 16 bytes) and must stay invertible.
+    for pw in (b"", b"a", b"1234"):
+        xm_digest(rand, pw)
+        ct2 = xm_encrypt(CMD_PLAINTEXT, rand, pw)
+        k1, k2, _ = _schedules(rand, pw)
+        plain = b""
+        for i in range(0, len(ct2), 8):
+            d = ct2[i:i + 8]
+            d = _block(d, k1, False)
+            if k2 is not None:
+                d = _block(d, k2, True)
+                d = _block(d, k1, False)
+            plain += d
+        if plain != CMD_PLAINTEXT:
+            raise AssertionError(f"XM3DES round-trip failed for passwd {pw!r}")
     return got
 
 
@@ -267,25 +288,27 @@ def _frame(payload):
     return bytes([len(payload) + 1]) + payload
 
 
-def _recv_frame(sock, timeout):
-    """Read one server frame. Each server send() is a single segment with
-    a known-exact length and NO terminator; asking for more bytes would
-    block into the server's 15 s select timeout and wreck the session.
-    One recv plus a short drain for rare segmentation is what a verified
-    session showed."""
+def _recv_exact(sock, n, timeout):
+    """Read exactly n bytes, however many segments they arrive in.
+    Every server reply has a protocol-fixed length and NO terminator --
+    and the success and error replies of one step differ in length
+    ("verify:OK" is 9 bytes, "verify:ERROR" is 12), so each step reads
+    to a known prefix length and then, when needed, the few remaining
+    bytes of the recognized alternative. Asking for extra bytes instead
+    would block into the server's 15 s select timeout and wreck the
+    session; reading a fixed length once could truncate a reply split
+    across segments, so loop until n or the timeout."""
     sock.settimeout(timeout)
-    try:
-        data = sock.recv(256)
-    except socket.timeout:
-        return b""
-    sock.settimeout(0.3)
-    try:
-        more = sock.recv(256)
-        if more:
-            data += more
-    except (socket.timeout, BlockingIOError, OSError):
-        pass
-    return data or b""
+    data = b""
+    while len(data) < n:
+        try:
+            chunk = sock.recv(n - len(data))
+        except socket.timeout:
+            break
+        if not chunk:  # server closed the connection mid-frame
+            break
+        data += chunk
+    return data
 
 
 def open_telnet_9530(host, port=XM9530_PORT, passwd=XM9530_PASSWD,
@@ -303,24 +326,30 @@ def open_telnet_9530(host, port=XM9530_PORT, passwd=XM9530_PASSWD,
         passwd = passwd.encode()
     if verbose:
         print(f"[9530] contacting dvrHelper on {host}:{port}")
-    s = socket.create_connection((host, port), timeout=timeout)
+    # All socket errors (refused connection, resets, mid-handshake
+    # drops, timeouts) are reported and returned as False, so callers
+    # can fall back to their other routes instead of crashing.
+    try:
+        s = socket.create_connection((host, port), timeout=timeout)
+    except OSError as e:
+        print(f"[9530] cannot reach {host}:{port}: {e}")
+        return False
     try:
         s.sendall(_frame(b"OpenTelnet:OpenOnce"))
-        resp = _recv_frame(s, timeout)
+        resp = _recv_exact(s, 16, timeout)        # "randNum:%08d"
         if verbose:
             print(f"[9530] <- {resp!r}")
-        if not resp.startswith(b"randNum:"):
-            print(f"[9530] unexpected reply (no randNum) -- abort")
+        if len(resp) != 16 or not resp.startswith(b"randNum:"):
+            print("[9530] unexpected reply (no randNum) -- abort")
             return False
         rand = resp[8:16]
-        if len(rand) != 8:
-            print("[9530] malformed randNum -- abort")
-            return False
         digest = xm_digest(rand, passwd)
         if verbose:
             print(f"[9530] randNum={rand.decode()} digest={digest.hex()}")
         s.sendall(_frame(b"randNum:" + digest))
-        resp = _recv_frame(s, timeout)
+        resp = _recv_exact(s, 9, timeout)         # "verify:OK" (9 bytes)
+        if resp.startswith(b"verify:ER"):         # "verify:ERROR" (12)
+            resp += _recv_exact(s, 3, timeout)
         if verbose:
             print(f"[9530] <- {resp!r}")
         if resp.startswith(b"verify:ERROR"):
@@ -329,31 +358,33 @@ def open_telnet_9530(host, port=XM9530_PORT, passwd=XM9530_PASSWD,
                   "fix the password (check /mnt/custom/TelnetOEMPasswd) "
                   "and NEVER blind-retry.")
             return False
-        if not resp.startswith(b"verify:OK"):
+        if resp != b"verify:OK":
             print("[9530] verification failed without a reply -- abort")
             return False
         ct = xm_encrypt(CMD_PLAINTEXT, rand, passwd)
         s.sendall(_frame(b"CMD:" + ct))
-        # Three WAN pings of 2 s each before the verdict: allow the time.
-        deadline = time.monotonic() + 30
-        resp = b""
-        while time.monotonic() < deadline:
-            resp = _recv_frame(s, 10)
-            if resp:
-                break
+        # The server pings 114.114.114.114 / 8.8.8.8 / 180.76.76.76
+        # (`ping -w 2` each) before the verdict: allow for three
+        # two-second waits plus slack.
+        resp = _recv_exact(s, 7, 30)               # "Open:OK" (7 bytes)
+        if resp.startswith(b"Refuse:"):            # "Refuse:Internet" (15)
+            resp += _recv_exact(s, 8, timeout)
         if verbose:
             print(f"[9530] <- {resp!r}")
-        if resp.startswith(b"Open:OK"):
+        if resp == b"Open:OK":
             if verbose:
                 print("[9530] Open:OK -- telnetd is up on port 23")
             return True
-        if b"Refuse:" in resp:
-            print("[9530] Refuse:" + resp[8:].decode(errors="replace")
+        if resp.startswith(b"Refuse:"):
+            print("[9530] " + resp.decode(errors="replace")
                   + " -- the device still passes its WAN ping check "
                     "(114.114.114.114 / 8.8.8.8 / 180.76.76.76). "
                     "Block those destinations and retry.")
             return False
         print(f"[9530] no Open:OK ({resp!r})")
+        return False
+    except OSError as e:
+        print(f"[9530] connection error: {e}")
         return False
     finally:
         s.close()
