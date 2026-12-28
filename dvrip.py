@@ -353,17 +353,20 @@ class DVRIPCam(object):
             self.busy.release()
 
     def log_safe(self, data, separators=None):
-        """Request payload serialized with the password field blanked, for
-        the send-side debug log: the packet on the wire always keeps the
-        real hash, but logs never see it."""
-        if isinstance(data, dict) and "PassWord" in data:
-            data = {**data, "PassWord": "***"}
-        if hasattr(data, "__iter__"):
-            return bytes(
-                json.dumps(data, ensure_ascii=False, separators=separators),
-                "utf-8",
-            )
-        return data
+        """Request payload serialized for the debug log, with every
+        password-like field blanked as "***" and anything already encoded
+        withheld: the packet on the wire always keeps the real values,
+        but no password-derived value ever reaches the log."""
+        if not isinstance(data, dict):
+            return b"<payload omitted from log>"
+        safe = {k: v for k, v in data.items() if "pass" not in k.lower()}
+        for key in ("PassWord", "NewPassWord"):
+            if key in data:
+                safe[key] = "***"
+        return bytes(
+            json.dumps(safe, ensure_ascii=False, separators=separators),
+            "utf-8",
+        )
 
     def sofia_hash(self, password=""):
         md5 = hashlib.md5(bytes(password, "utf-8")).digest()
