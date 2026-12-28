@@ -228,6 +228,8 @@ class DVRIPCam(object):
 
         while True:
             data = self.socket_recv(length - received)
+            if not data:
+                return None
             buf.extend(data)
             received += len(data)
             if length == received:
@@ -257,91 +259,96 @@ class DVRIPCam(object):
             return {"Ret": 101}
         # self.busy.wait()
         self.busy.acquire()
-        if hasattr(data, "__iter__"):
-            if version == 1:
-                data["SessionID"] = f"{self.session:#0{12}x}"
-            data = bytes(
-                json.dumps(data, ensure_ascii=False, separators=(",", ":")), "utf-8"
-            )
+        try:
+            if hasattr(data, "__iter__"):
+                if version == 1:
+                    data["SessionID"] = f"{self.session:#0{12}x}"
+                data = bytes(
+                    json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+                    "utf-8",
+                )
 
-        tail = b"\x00"
-        if version == 0:
-            tail = b"\x0a" + tail
-        pkt = (
-            struct.pack(
-                "BB2xII2xHI",
-                255,
-                version,
-                self.session,
-                self.packet_count,
-                msg,
-                len(data) + len(tail),
+            tail = b"\x00"
+            if version == 0:
+                tail = b"\x0a" + tail
+            pkt = (
+                struct.pack(
+                    "BB2xII2xHI",
+                    255,
+                    version,
+                    self.session,
+                    self.packet_count,
+                    msg,
+                    len(data) + len(tail),
+                )
+                + data
+                + tail
             )
-            + data
-            + tail
-        )
-        self.logger.debug("=> %s", pkt)
-        self.socket_send(pkt)
-        if wait_response:
-            reply = {"Ret": 101}
-            data = self.socket_recv(20)
-            if data is None or len(data) < 20:
-                return None
-            (
-                head,
-                version,
-                self.session,
-                sequence_number,
-                msgid,
-                len_data,
-            ) = struct.unpack("BB2xII2xHI", data)
+            self.logger.debug("=> %s", pkt)
+            self.socket_send(pkt)
+            if wait_response:
+                reply = {"Ret": 101}
+                data = self.socket_recv(20)
+                if data is None or len(data) < 20:
+                    return None
+                (
+                    head,
+                    version,
+                    self.session,
+                    sequence_number,
+                    msgid,
+                    len_data,
+                ) = struct.unpack("BB2xII2xHI", data)
 
-            reply = None
-            if download:
-                reply = self.get_file(len_data)
-            else:
-                reply = self.get_specific_size(len_data)
+                reply = None
+                if download:
+                    reply = self.get_file(len_data)
+                else:
+                    reply = self.get_specific_size(len_data)
+                return reply
+        finally:
             self.busy.release()
-            return reply
 
     def send(self, msg, data={}, wait_response=True):
         if self.socket is None:
             return {"Ret": 101}
         # self.busy.wait()
         self.busy.acquire()
-        if hasattr(data, "__iter__"):
-            data = bytes(json.dumps(data, ensure_ascii=False), "utf-8")
-        pkt = (
-            struct.pack(
-                "BB2xII2xHI",
-                255,
-                0,
-                self.session,
-                self.packet_count,
-                msg,
-                len(data) + 2,
+        try:
+            if hasattr(data, "__iter__"):
+                data = bytes(json.dumps(data, ensure_ascii=False), "utf-8")
+            pkt = (
+                struct.pack(
+                    "BB2xII2xHI",
+                    255,
+                    0,
+                    self.session,
+                    self.packet_count,
+                    msg,
+                    len(data) + 2,
+                )
+                + data
+                + b"\x0a\x00"
             )
-            + data
-            + b"\x0a\x00"
-        )
-        self.logger.debug("=> %s", pkt)
-        self.socket_send(pkt)
-        if wait_response:
-            reply = {"Ret": 101}
-            data = self.socket_recv(20)
-            if data is None or len(data) < 20:
-                return None
-            (
-                head,
-                version,
-                self.session,
-                sequence_number,
-                msgid,
-                len_data,
-            ) = struct.unpack("BB2xII2xHI", data)
-            reply = self.receive_json(len_data)
+            self.logger.debug("=> %s", pkt)
+            self.socket_send(pkt)
+            if wait_response:
+                reply = {"Ret": 101}
+                data = self.socket_recv(20)
+                if data is None or len(data) < 20:
+                    return None
+                (
+                    head,
+                    version,
+                    self.session,
+                    sequence_number,
+                    msgid,
+                    len_data,
+                ) = struct.unpack("BB2xII2xHI", data)
+                reply = self.receive_json(len_data)
+                return reply
+        finally:
             self.busy.release()
-            return reply
 
     def sofia_hash(self, password=""):
         md5 = hashlib.md5(bytes(password, "utf-8")).digest()
@@ -360,8 +367,8 @@ class DVRIPCam(object):
                 "UserName": self.user,
             },
         )
-        if data is None or data["Ret"] not in self.OK_CODES:
-            if data is not None and data["Ret"] in self.CODES:
+        if not data or data.get("Ret") not in self.OK_CODES:
+            if data and data.get("Ret") in self.CODES:
                 print(f'[{data["Ret"]}] {self.CODES[data["Ret"]]}')
                 self.session=data["Ret"]
             return False
