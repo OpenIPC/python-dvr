@@ -220,6 +220,7 @@ class DVRIPCam(object):
             return {"Ret": 101}
         await self.busy.acquire()
         try:
+            request = data
             if hasattr(data, "__iter__"):
                 data = bytes(json.dumps(data, ensure_ascii=False), "utf-8")
             pkt = (
@@ -235,7 +236,7 @@ class DVRIPCam(object):
                 + data
                 + b"\x0a\x00"
             )
-            self.logger.debug("=> %s", pkt)
+            self.logger.debug("=> %s", self.log_safe(request))
             self.socket_send(pkt)
             if wait_response:
                 reply = {"Ret": 101}
@@ -254,6 +255,19 @@ class DVRIPCam(object):
                 return reply
         finally:
             self.busy.release()
+
+    def log_safe(self, data, separators=None):
+        """Request payload serialized with the password field blanked, for
+        the send-side debug log: the packet on the wire always keeps the
+        real hash, but logs never see it."""
+        if isinstance(data, dict) and "PassWord" in data:
+            data = {**data, "PassWord": "***"}
+        if hasattr(data, "__iter__"):
+            return bytes(
+                json.dumps(data, ensure_ascii=False, separators=separators),
+                "utf-8",
+            )
+        return data
 
     def sofia_hash(self, password=""):
         md5 = hashlib.md5(bytes(password, "utf-8")).digest()
