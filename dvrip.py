@@ -361,7 +361,7 @@ class DVRIPCam(object):
             },
         )
         if data is None or data["Ret"] not in self.OK_CODES:
-            if data["Ret"] in self.CODES:
+            if data is not None and data["Ret"] in self.CODES:
                 print(f'[{data["Ret"]}] {self.CODES[data["Ret"]]}')
                 self.session=data["Ret"]
             return False
