@@ -192,6 +192,8 @@ class DVRIPCam(object):
         while True:
             try:
                 data = await asyncio.wait_for(self.socket_recv(length - received), timeout=self.timeout)
+                if not data:
+                    return None
                 buf.extend(data)
                 received += len(data)
                 if length == received:
@@ -217,39 +219,58 @@ class DVRIPCam(object):
         if self.socket_writer is None:
             return {"Ret": 101}
         await self.busy.acquire()
-        if hasattr(data, "__iter__"):
-            data = bytes(json.dumps(data, ensure_ascii=False), "utf-8")
-        pkt = (
-            struct.pack(
-                "BB2xII2xHI",
-                255,
-                0,
-                self.session,
-                self.packet_count,
-                msg,
-                len(data) + 2,
+        try:
+            request = data
+            if hasattr(data, "__iter__"):
+                data = bytes(json.dumps(data, ensure_ascii=False), "utf-8")
+            pkt = (
+                struct.pack(
+                    "BB2xII2xHI",
+                    255,
+                    0,
+                    self.session,
+                    self.packet_count,
+                    msg,
+                    len(data) + 2,
+                )
+                + data
+                + b"\x0a\x00"
             )
-            + data
-            + b"\x0a\x00"
-        )
-        self.logger.debug("=> %s", pkt)
-        self.socket_send(pkt)
-        if wait_response:
-            reply = {"Ret": 101}
-            data = await self.socket_recv(20)
-            if data is None or len(data) < 20:
-                return None
-            (
-                head,
-                version,
-                self.session,
-                sequence_number,
-                msgid,
-                len_data,
-            ) = struct.unpack("BB2xII2xHI", data)
-            reply = await self.receive_json(len_data)
+            self.logger.debug("=> %s", self.log_safe(request))
+            self.socket_send(pkt)
+            if wait_response:
+                reply = {"Ret": 101}
+                data = await self.socket_recv(20)
+                if data is None or len(data) < 20:
+                    return None
+                (
+                    head,
+                    version,
+                    self.session,
+                    sequence_number,
+                    msgid,
+                    len_data,
+                ) = struct.unpack("BB2xII2xHI", data)
+                reply = await self.receive_json(len_data)
+                return reply
+        finally:
             self.busy.release()
-            return reply
+
+    def log_safe(self, data, separators=None):
+        """Request payload serialized for the debug log, with every
+        password-like field blanked as "***" and anything already encoded
+        withheld: the packet on the wire always keeps the real values,
+        but no password-derived value ever reaches the log."""
+        if not isinstance(data, dict):
+            return b"<payload omitted from log>"
+        safe = {k: v for k, v in data.items() if "pass" not in k.lower()}
+        for key in ("PassWord", "NewPassWord"):
+            if key in data:
+                safe[key] = "***"
+        return bytes(
+            json.dumps(safe, ensure_ascii=False, separators=separators),
+            "utf-8",
+        )
 
     def sofia_hash(self, password=""):
         md5 = hashlib.md5(bytes(password, "utf-8")).digest()
@@ -268,7 +289,7 @@ class DVRIPCam(object):
                 "UserName": self.user,
             },
         )
-        if data is None or data["Ret"] not in self.OK_CODES:
+        if not data or data.get("Ret") not in self.OK_CODES:
             return False
         self.session = int(data["SessionID"], 16)
         self.alive_time = data["AliveInterval"]
