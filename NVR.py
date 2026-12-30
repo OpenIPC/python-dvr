@@ -1,18 +1,27 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import itertools
+import threading
 from time import sleep, monotonic
 from dvrip import DVRIPCam
 from pathlib import Path
 import logging
 
 
+class ThreadLoggerAdapter(logging.LoggerAdapter):
+    def process(self, msg, kwargs):
+        return f"  [Thread {self.extra['worker_id']}] {msg}", kwargs
+
+
 class NVR:
     nvr = None
     logger = None
 
-    def __init__(self, host_ip, user, password, logger):
+    def __init__(self, host_ip, user, password, logger, max_workers=5):
         self.host_ip = host_ip
         self.user = user
         self.password = password
         self.logger = logger
+        self.max_workers = max(1, int(max_workers))
         self.nvr = self._create_nvr()
 
     def _create_nvr(self):
@@ -60,31 +69,88 @@ class NVR:
         return f"{filenameSplit[3]}_{filenameSplit[2]}_{filenameSplit[4]}{filenameSplit[-1]}"
 
     def save_files(self, download_dir, files):
-        self.logger.info(f"Files downloading: start")
+        self.logger.info(f"Files downloading: start (threads: {self.max_workers})")
+
+        thread_local = threading.local()
+        pool_lock = threading.Lock()
+        worker_counter = itertools.count(1)
+        active_nvrs = []
 
         size_to_download = sum(int(f['FileLength'], 0) for f in files)
 
-        for file in files:
+        def get_thread_logger():
+            if not hasattr(thread_local, "logger"):
+                with pool_lock:
+                    worker_id = next(worker_counter)
+                thread_local.logger = ThreadLoggerAdapter(
+                    self.logger, {"worker_id": worker_id}
+                )
+            return thread_local.logger
+
+        def get_thread_nvr():
+            if not hasattr(thread_local, "nvr"):
+                nvr = self._create_nvr()
+                log = get_thread_logger()
+                log.info("Connecting to NVR...")
+                if nvr.login():
+                    log.info("Successfuly connected to NVR.")
+                else:
+                    raise ConnectionRefusedError()
+
+                thread_local.nvr = nvr
+                with pool_lock:
+                    active_nvrs.append(nvr)
+            return thread_local.nvr
+
+        def download_single_file(file):
+            nonlocal size_to_download
+
+            log = get_thread_logger()
             target_file_name = self.generateTargetFileName(file["FileName"])
             target_file_path = f"{download_dir}/{target_file_name}"
+            size = int(file["FileLength"], 0)
 
-            size = int(file['FileLength'], 0)
-            size_to_download -= size
+            try:
+                if Path(target_file_path).is_file():
+                    log.info(f"{target_file_name} : file already exists, skipping download")
+                    return
 
-            if Path(f"{target_file_path}").is_file():
-                self.logger.info(f"  {target_file_name}  file already exists, skipping download")
-                continue
+                nvr = get_thread_nvr()
 
-            self.logger.info(f"  {target_file_name}  [{size/1024:.1f} MBytes] downloading...")
-            time_dl = monotonic()
-            self.nvr.download_file(
-                file["BeginTime"], file["EndTime"], file["FileName"], target_file_path
-            )
-            time_dl = monotonic() - time_dl
-            speed = size / time_dl
-            self.logger.info(f"    Done [{speed:.1f} KByte/s]  {size_to_download/1024:.1f} MBytes more to download")
+                log.info(f"{target_file_name} : downloading [{size / 1024:.1f} MBytes]...")
+                time_dl = monotonic()
+                nvr.download_file(
+                    file["BeginTime"],
+                    file["EndTime"],
+                    file["FileName"],
+                    target_file_path,
+                )
+                time_dl = monotonic() - time_dl
+                speed = size / max(time_dl, 1e-6)
+                with pool_lock:
+                    rem = (size_to_download - size) / 1024
+                    log.info(f"{target_file_name} : Done [{speed:.1f} KByte/s]  {rem:.1f} MBytes more to download")
+            except Exception as exc:
+                log.error(f"{target_file_name} : Error downloading file: {exc}")
+            finally:
+                with pool_lock:
+                    size_to_download -= size
 
-        self.logger.info(f"Files downloading: done")
+        try:
+            with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
+                futures = [
+                    executor.submit(download_single_file, file) for file in files
+                ]
+                for future in as_completed(futures):
+                    future.result()
+        finally:
+            for nvr in active_nvrs:
+                try:
+                    nvr.close()
+                except Exception as exc:
+                    self.logger.debug(f"Error closing worker NVR connection: {exc}")
+
+        self.logger.info("Files downloading: done")
 
     def list_files(self, files):
         self.logger.info(f"Files listing: start")
