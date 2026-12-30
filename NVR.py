@@ -1,8 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import timedelta
 import itertools
 import re
 import threading
-from time import sleep, monotonic
+from time import monotonic
 from dvrip import DVRIPCam
 from pathlib import Path
 import logging
@@ -73,6 +74,7 @@ class NVR:
 
     def save_files(self, download_dir, files):
         self.logger.info(f"Files downloading: start (threads: {self.max_workers})")
+        t_start = monotonic()
 
         thread_local = threading.local()
         pool_lock = threading.Lock()
@@ -153,7 +155,9 @@ class NVR:
                 except Exception as exc:
                     self.logger.debug(f"Error closing worker NVR connection: {exc}")
 
+        elapsed = monotonic() - t_start
         self.logger.info("Files downloading: done")
+        self.logger.info(f"Download completed in {elapsed:.2f} s ({timedelta(seconds=round(elapsed))})")
 
     def list_files(self, files):
         self.logger.info("Files listing: start")
