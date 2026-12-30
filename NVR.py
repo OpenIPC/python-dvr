@@ -9,14 +9,21 @@ class NVR:
     logger = None
 
     def __init__(self, host_ip, user, password, logger):
+        self.host_ip = host_ip
+        self.user = user
+        self.password = password
         self.logger = logger
-        self.nvr = DVRIPCam(
-            host_ip,
-            user=user,
-            password=password,
+        self.nvr = self._create_nvr()
+
+    def _create_nvr(self):
+        nvr = DVRIPCam(
+            self.host_ip,
+            user=self.user,
+            password=self.password,
         )
-        if logger.level <= logging.DEBUG:
-            self.nvr.debug()
+        if self.logger.level <= logging.DEBUG:
+            nvr.debug()
+        return nvr
 
     def login(self):
         self.logger.info("Connecting to NVR...")
