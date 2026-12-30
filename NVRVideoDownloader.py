@@ -76,15 +76,14 @@ def main():
                 nvr.save_files(config.download_dir, videos)
         else:
             logger.info("No video files found")
-
-        nvr.logout()
     except ConnectionRefusedError:
         logger.error("Connection can't be established or got disconnected")
-    except TypeError as e:
-        print(e)
-        logger.error("Error while downloading a file")
+    except RuntimeError as e:
+        logger.error(f"Batch download finished with errors: {e}")
     except KeyError:
         logger.error("Error while getting the file list")
+    finally:
+        nvr.logout()
 
 
 if __name__ == "__main__":

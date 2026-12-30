@@ -80,6 +80,7 @@ class NVR:
         pool_lock = threading.Lock()
         worker_counter = itertools.count(1)
         active_nvrs = []
+        failed_files = []  # List to collect failed downloads
 
         size_to_download = sum(int(f['FileLength'], 0) for f in files)
 
@@ -137,6 +138,9 @@ class NVR:
                     log.info(f"{target_file_name} : Done [{speed:.1f} KByte/s]  {rem:.1f} MBytes more to download")
             except Exception as exc:
                 log.error(f"{target_file_name} : Error downloading file: {exc}")
+                # Store failure details in a thread-safe manner
+                with pool_lock:
+                    failed_files.append((target_file_name, exc))
             finally:
                 with pool_lock:
                     size_to_download -= size
@@ -158,6 +162,13 @@ class NVR:
         elapsed = monotonic() - t_start
         self.logger.info("Files downloading: done")
         self.logger.info(f"Download completed in {elapsed:.2f} s ({timedelta(seconds=round(elapsed))})")
+
+        # Raise an error if any file failed to download
+        if failed_files:
+            failed_names = ", ".join(name for name, _ in failed_files)
+            raise RuntimeError(
+                f"Failed to download {len(failed_files)} of {len(files)} files: {failed_names}"
+            )
 
     def list_files(self, files):
         self.logger.info("Files listing: start")
