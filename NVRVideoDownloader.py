@@ -4,6 +4,7 @@ import json
 import logging
 from collections import namedtuple
 from NVR import NVR
+from dvrip import SomethingIsWrongWithCamera
 
 
 def init_logger(log_level):
@@ -78,7 +79,7 @@ def main():
             logger.info("No video files found")
     except ConnectionRefusedError:
         logger.error("Connection can't be established or got disconnected")
-    except RuntimeError as e:
+    except (RuntimeError, SomethingIsWrongWithCamera) as e:
         logger.error(f"Batch download finished with errors: {e}")
     except KeyError:
         logger.error("Error while getting the file list")
