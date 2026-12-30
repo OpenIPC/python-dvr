@@ -1051,7 +1051,7 @@ class DVRIPCam(object):
             if max_event["status"] == "init":
                 max_event["status"] = "run"
             while len(data["OPFileQuery"]) == 64 or max_event["status"] == "limit":
-                newStartTime = data["OPFileQuery"][-1]["BeginTime"]
+                newStartTime = data["OPFileQuery"][-1]["EndTime"]
                 data = self.send(
                     1440,
                     {
