@@ -1,5 +1,5 @@
 from time import sleep, monotonic
-from dvrip import DVRIPCam, SomethingIsWrongWithCamera
+from dvrip import DVRIPCam
 from pathlib import Path
 import logging
 
@@ -19,15 +19,11 @@ class NVR:
             self.nvr.debug()
 
     def login(self):
-        try:
-            self.logger.info(f"Connecting to NVR...")
-            if self.nvr.login():
-                self.logger.info("Successfuly connected to NVR.")
-            else:
-                raise SomethingIsWrongWithCamera("Cannot login")
-        except SomethingIsWrongWithCamera:
-            self.logger.error("Can't connect to NVR")
-            self.nvr.close()
+        self.logger.info("Connecting to NVR...")
+        if self.nvr.login():
+            self.logger.info("Successfuly connected to NVR.")
+        else:
+            raise ConnectionRefusedError()
 
     def logout(self):
         self.nvr.close()
