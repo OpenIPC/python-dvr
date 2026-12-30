@@ -1067,7 +1067,7 @@ class DVRIPCam(object):
             return []
 
         # OPFileQuery only returns the first 64 items
-        # we therefore need to add the results to a list, modify the starttime with the begintime value of the last item we received and query again
+        # we therefore need to add the results to a list, modify the starttime with the endtime value of the last item we received and query again
         # max number of results are 511
         result = data["OPFileQuery"]
 
