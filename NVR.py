@@ -21,9 +21,10 @@ class NVR:
     def login(self):
         try:
             self.logger.info(f"Connecting to NVR...")
-            self.nvr.login()
-            self.logger.info("Successfuly connected to NVR.")
-            return
+            if self.nvr.login():
+                self.logger.info("Successfuly connected to NVR.")
+            else:
+                raise SomethingIsWrongWithCamera("Cannot login")
         except SomethingIsWrongWithCamera:
             self.logger.error("Can't connect to NVR")
             self.nvr.close()
