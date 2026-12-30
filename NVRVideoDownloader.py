@@ -38,6 +38,7 @@ def load_config():
         "start": os.environ.get("START"),
         "end": os.environ.get("END"),
         "just_list_files": os.environ.get("DUMP_LOCAL_FILES").lower() in ["true", "1", "y", "yes"],
+        "worker_threads": os.environ.get("WORKER_THREADS"),
         "log_level": "INFO"
     }
 
@@ -49,8 +50,9 @@ def main():
     start = config.start
     end = config.end
     just_list_files = config.just_list_files;
+    worker_threads = config.worker_threads;
 
-    nvr = NVR(config.host_ip, config.user, config.password, logger)
+    nvr = NVR(config.host_ip, config.user, config.password, logger, worker_threads)
 
     try:
         nvr.login()
