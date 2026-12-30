@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import itertools
+import re
 import threading
 from time import sleep, monotonic
 from dvrip import DVRIPCam
@@ -46,27 +47,29 @@ class NVR:
 
     def get_channel_statuses(self):
         channel_statuses = self.nvr.get_channel_statuses()
-        if 'Ret' in channel_statuses:
+        if "Ret" in channel_statuses:
             return None
 
         channel_titles = self.nvr.get_channel_titles()
-        if 'Ret' in channel_titles:
+        if "Ret" in channel_titles:
             return None
         
         for i in range(min(len(channel_statuses), len(channel_titles))):
-            channel_statuses[i]['Title'] = channel_titles[i]
-            channel_statuses[i]['Channel'] = i
+            channel_statuses[i]["Title"] = channel_titles[i]
+            channel_statuses[i]["Channel"] = i
 
-        return [c for c in channel_statuses if c['Status'] != '']
+        return [c for c in channel_statuses if c["Status"] != ""]
 
     def get_local_files(self, channel, start, end, filetype):
         return self.nvr.list_local_files(start, end, filetype, channel)
 
     def generateTargetFileName(self, filename):
-        # My NVR's filename example: /idea0/2023-11-19/002/05.38.58-05.39.34[M][@69f17][0].h264
-        # You should check file names in your NVR and review the transformation
-        filenameSplit = filename.replace("][", "/").replace("[", "/").replace("]", "/").split("/")
-        return f"{filenameSplit[3]}_{filenameSplit[2]}_{filenameSplit[4]}{filenameSplit[-1]}"
+        """My NVR creates files in the following manner:
+             /idea0/2023-11-19/002/05.38.58-05.39.34[M][@69f17][0].h264
+        Your NVR may create files in different way - check and review
+        the transformation"""
+        fnParts = re.split(r"[/\[\]]+", filename)
+        return f"{fnParts[3]}_{fnParts[2]}_{fnParts[4]}{fnParts[-1]}"
 
     def save_files(self, download_dir, files):
         self.logger.info(f"Files downloading: start (threads: {self.max_workers})")
@@ -153,12 +156,12 @@ class NVR:
         self.logger.info("Files downloading: done")
 
     def list_files(self, files):
-        self.logger.info(f"Files listing: start")
+        self.logger.info("Files listing: start")
 
         for file in files:
             target_file_name = self.generateTargetFileName(file["FileName"])
 
-            size = int(file['FileLength'], 0)
+            size = int(file["FileLength"], 0)
             self.logger.info(f"  {target_file_name} [{size/1024:.1f} MBytes]")
 
-        self.logger.info(f"Files listing: end")
+        self.logger.info("Files listing: end")
