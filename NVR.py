@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import timedelta
+import os
 import queue
 import re
 import threading
@@ -129,6 +130,16 @@ class NVR:
 
         return target_path, dest_key
 
+    def _temp_path_for(self, target_path):
+        return target_path.with_name(f"{target_path.name}.part")
+
+    def _unlink_quietly(self, path):
+        try:
+            if path.is_file():
+                path.unlink()
+        except OSError as exc:
+            self.logger.debug(f"Failed to remove temporary file {path.name}: {exc}")
+
     def _verify_files_to_download(self, download_dir, files):
         download_root = Path(download_dir).resolve()
         failed_files = []
@@ -187,21 +198,33 @@ class NVR:
         for file in unique_files:
             target_path = file["target_path"]
             target_file_name = target_path.name
+            temp_path = self._temp_path_for(target_path)
             size_kb = int(file["FileLength"], 0)  # Expected size in KBytes
+
+            if temp_path.is_file():
+                self.logger.warning(
+                    f"{target_file_name} : found leftover partial download ({temp_path.name}), cleaning up"
+                )
+                self._unlink_quietly(temp_path)
 
             if target_path.is_file():
                 # st_size is in bytes; convert to KBytes to match FileLength
-                actual_size_kb = target_path.stat().st_size // 1024
-                if actual_size_kb == size_kb:
+                actual_size_bytes = target_path.stat().st_size
+                actual_size_kb = actual_size_bytes // 1024
+                if actual_size_bytes > 0:
                     self.logger.info(f"{target_file_name} : file already exists, skipping download")
+                    if actual_size_kb != size_kb:
+                        self.logger.warning(
+                            f"{target_file_name} : file already exists but size mismatch - "
+                            f"({size_kb} KB instead of {actual_size_kb} KB), "
+                            "remove it manually if you want to re-download"
+                        )
                     files_skipped += 1
                     continue
                 else:
                     self.logger.warning(
-                        f"{target_file_name} : file already exists but size mismatch "
-                        f"({size_kb} KB instead of {actual_size_kb} KB), deleting it"
+                        f"{target_file_name} : existing file is empty (0 bytes), will re-download"
                     )
-                    target_path.unlink()
 
             files_to_download.append(file)
 
@@ -244,6 +267,7 @@ class NVR:
 
                 target_path = file["target_path"]
                 target_file_name = target_path.name
+                temp_path = self._temp_path_for(target_path)
                 size_kb = int(file["FileLength"], 0)  # Expected size in KBytes
 
                 try:
@@ -257,14 +281,20 @@ class NVR:
                             with pool_lock:
                                 supplemental_nvrs.append(nvr)
 
+                    self._unlink_quietly(temp_path)
+
                     log.info(f"{target_file_name} : downloading [{size_kb / 1024:.1f} MBytes]...")
                     time_dl = monotonic()
                     nvr.download_file(
                         file["BeginTime"],
                         file["EndTime"],
                         file["FileName"],
-                        str(target_path),
+                        str(temp_path),
                     )
+                    if not temp_path.is_file() or temp_path.stat().st_size == 0:
+                        raise RuntimeError("Downloaded file is empty or missing")
+
+                    os.replace(str(temp_path), str(target_path))
                     time_dl = monotonic() - time_dl
                     speed = size_kb / max(time_dl, 1e-6)
                     with pool_lock:
@@ -275,6 +305,7 @@ class NVR:
                         )
                     return nvr
                 except Exception as exc:
+                    self._unlink_quietly(temp_path)
                     log.error(f"{target_file_name} : Error downloading file: {exc}")
                     with pool_lock:
                         failed_files.append((target_file_name, exc))
