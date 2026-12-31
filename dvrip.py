@@ -1067,7 +1067,7 @@ class DVRIPCam(object):
             return []
 
         # OPFileQuery only returns the first 64 items
-        # we therefore need to add the results to a list, modify the starttime with the begintime value of the last item we received and query again
+        # we therefore need to add the results to a list, modify the starttime with the endtime value of the last item we received and query again
         # max number of results are 511
         result = data["OPFileQuery"]
 
@@ -1076,7 +1076,7 @@ class DVRIPCam(object):
             if max_event["status"] == "init":
                 max_event["status"] = "run"
             while len(data["OPFileQuery"]) == 64 or max_event["status"] == "limit":
-                newStartTime = data["OPFileQuery"][-1]["BeginTime"]
+                newStartTime = data["OPFileQuery"][-1]["EndTime"]
                 data = self.send(
                     1440,
                     {
@@ -1092,6 +1092,8 @@ class DVRIPCam(object):
                         },
                     },
                 )
+                if data is None or data.get("Ret") != 100 or "OPFileQuery" not in data:
+                    break
                 result += data["OPFileQuery"]
                 max_event["status"] = "run"
 
