@@ -193,7 +193,7 @@ class NVR:
 
     def _filter_existing_files(self, unique_files):
         files_to_download = []
-        files_skipped = 0
+        size_mismatch_files_info = []
 
         for file in unique_files:
             target_path = file["target_path"]
@@ -214,12 +214,9 @@ class NVR:
                 if actual_size_bytes > 0:
                     self.logger.info(f"{target_file_name} : file already exists, skipping download")
                     if actual_size_kb != size_kb:
-                        self.logger.warning(
-                            f"{target_file_name} : file already exists but size mismatch - "
-                            f"({size_kb} KB instead of {actual_size_kb} KB), "
-                            "remove it manually if you want to re-download"
+                        size_mismatch_files_info.append(
+                            f"{target_file_name} (server: {size_kb} KB, local: {actual_size_kb} KB)"
                         )
-                    files_skipped += 1
                     continue
                 else:
                     self.logger.warning(
@@ -230,7 +227,7 @@ class NVR:
 
         unique_files[:] = files_to_download
 
-        return files_skipped
+        return size_mismatch_files_info
 
     def save_files(self, download_dir, files):
         if not files:
@@ -238,13 +235,14 @@ class NVR:
             return
 
         unique_files, failed_files = self._verify_files_to_download(download_dir, files)
+        size_mismatch_files_info = []
 
         if unique_files:
             size_kb_to_download = sum(int(f["FileLength"], 0) for f in unique_files)
             self.logger.info(
                 f"Unique files: {len(unique_files)}. Total size: {size_kb_to_download/1024:.1f}M"
             )
-            self._filter_existing_files(unique_files)
+            size_mismatch_files_info = self._filter_existing_files(unique_files)
 
         if not unique_files:
             self.logger.info("Files downloading: nothing to download")
@@ -370,6 +368,11 @@ class NVR:
             self.logger.info(
                 f"Download completed in {elapsed:.2f} s ({timedelta(seconds=round(elapsed))})"
             )
+
+        if len(size_mismatch_files_info) > 0:
+            self.logger.warning("The following files already exist but size mismatch. Remove them manually if you want to re-download.")
+            for file_info in size_mismatch_files_info:
+                self.logger.warning(file_info)
 
         # Raise an error if any file failed to download
         if failed_files:
