@@ -258,8 +258,10 @@ class NVR:
             self.logger.info("Files downloading: nothing to download")
         else:
             worker_count = min(self.max_workers, len(unique_files))
-            size_kb_to_download = sum(int(f["FileLength"], 0) for f in unique_files)
-            self.logger.info(f"Files to download: {len(unique_files)}. Total size: {size_kb_to_download/1024:.1f}M")
+            total_size_kb = sum(int(f["FileLength"], 0) for f in unique_files)
+            size_kb_to_download = total_size_kb
+            downloaded_kb = 0
+            self.logger.info(f"Files to download: {len(unique_files)}. Total size: {total_size_kb/1024:.1f}M")
             self.logger.info(f"Files downloading: start (threads: {worker_count})")
             t_start = monotonic()
 
@@ -271,7 +273,7 @@ class NVR:
                 work_queue.put(file)
 
             def download_with_client(nvr, is_primary, file, log):
-                nonlocal size_kb_to_download
+                nonlocal size_kb_to_download, downloaded_kb
 
                 target_path = file["target_path"]
                 target_file_name = target_path.name
@@ -293,7 +295,6 @@ class NVR:
                     temp_path = self._create_temp_file(target_path)
 
                     log.info(f"{target_file_name} : downloading [{size_kb / 1024:.1f} MBytes]...")
-                    time_dl = monotonic()
                     nvr.download_file(
                         file["BeginTime"],
                         file["EndTime"],
@@ -305,13 +306,21 @@ class NVR:
 
                     os.replace(str(temp_path), str(target_path))
                     replaced = True
-                    time_dl = monotonic() - time_dl
-                    speed = size_kb / max(time_dl, 1e-6)
+
                     with pool_lock:
-                        rem = (size_kb_to_download - size_kb) / 1024
+                        downloaded_kb += size_kb
+                        elapsed = max(monotonic() - t_start, 1e-6)
+                        avg_speed = downloaded_kb / elapsed
+                        rem_kb = max(size_kb_to_download - size_kb, 0)
+                        progress_pct = (
+                            ((total_size_kb - rem_kb) / total_size_kb * 100)
+                            if total_size_kb > 0
+                            else 100.0
+                        )
+                        eta_str = str(timedelta(seconds=round(rem_kb / avg_speed)))
                         log.info(
-                            f"{target_file_name} : Done [{speed:.1f} KByte/s]  "
-                            f"{rem:.1f} MBytes more to download"
+                            f"{target_file_name} : Done [avspeed: {avg_speed:.1f} KByte/s "
+                            f"progress: {progress_pct:.2f}% ETA: {eta_str}]"
                         )
                     return nvr
                 except Exception as exc:
