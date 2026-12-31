@@ -1092,6 +1092,8 @@ class DVRIPCam(object):
                         },
                     },
                 )
+                if data is None or data.get("Ret") != 100 or "OPFileQuery" not in data:
+                    break
                 result += data["OPFileQuery"]
                 max_event["status"] = "run"
 
