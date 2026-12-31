@@ -119,6 +119,15 @@ class NVR:
                     active_nvrs.append(nvr)
             return thread_local.nvr
 
+        def retire_thread_nvr():
+            nvr = getattr(thread_local, "nvr", None)
+            if nvr is not None:
+                delattr(thread_local, "nvr")
+                with pool_lock:
+                    if nvr in active_nvrs:
+                        active_nvrs.remove(nvr)
+                self._close_quietly(nvr)
+
         def download_single_file(file):
             nonlocal size_kb_to_download
 
@@ -155,6 +164,7 @@ class NVR:
                     log.info(f"{target_file_name} : Done [{speed:.1f} KByte/s]  {rem:.1f} MBytes more to download")
             except Exception as exc:
                 log.error(f"{target_file_name} : Error downloading file: {exc}")
+                retire_thread_nvr()
                 # Store failure details in a thread-safe manner
                 with pool_lock:
                     failed_files.append((target_file_name, exc))
