@@ -157,29 +157,6 @@ class NVR:
         except OSError as exc:
             self.logger.debug(f"Failed to remove temporary file {path.name}: {exc}")
 
-    def _cleanup_stale_temp_files(self, unique_files):
-        by_parent = {}
-        for file in unique_files:
-            target_path = file["target_path"]
-            by_parent.setdefault(target_path.parent, set()).add(target_path.name)
-
-        for parent_dir, target_names in by_parent.items():
-            if not parent_dir.is_dir():
-                continue
-            pattern = re.compile(
-                r"^\.(" + "|".join(re.escape(name) for name in target_names) + r")\.[0-9a-f]{12}\.tmp$"
-            )
-            try:
-                entries = list(parent_dir.iterdir())
-            except OSError as exc:
-                self.logger.debug(f"Failed to scan {parent_dir} for stale temp files: {exc}")
-                continue
-
-            for entry in entries:
-                if pattern.match(entry.name):
-                    self.logger.debug(f"Removing leftover staging file: {entry.name}")
-                    self._unlink_quietly(entry)
-
     def _verify_files_to_download(self, download_dir, files):
         download_root = Path(download_dir).resolve()
         failed_files = []
@@ -271,7 +248,6 @@ class NVR:
         size_mismatch_files_info = []
 
         if unique_files:
-            self._cleanup_stale_temp_files(unique_files)
             size_kb_to_download = sum(int(f["FileLength"], 0) for f in unique_files)
             self.logger.info(
                 f"Unique files: {len(unique_files)}. Total size: {size_kb_to_download/1024:.1f}M"
