@@ -4,7 +4,7 @@ import itertools
 import re
 import threading
 from time import monotonic
-from dvrip import DVRIPCam
+from dvrip import DVRIPCam, SomethingIsWrongWithCamera
 from pathlib import Path
 import logging
 
@@ -36,12 +36,28 @@ class NVR:
             nvr.debug()
         return nvr
 
+    def _close_quietly(self, nvr):
+        try:
+            nvr.close()
+        except Exception as exc:
+            self.logger.debug(f"Error closing NVR connection: {exc}")
+
+    def _login_nvr(self, nvr, log):
+        log.info("Connecting to NVR...")
+        try:
+            connected = nvr.login()
+        except SomethingIsWrongWithCamera as exc:
+            self._close_quietly(nvr)
+            raise ConnectionRefusedError("Failed to connect to NVR") from exc
+
+        if not connected:
+            self._close_quietly(nvr)
+            raise ConnectionRefusedError("NVR login rejected")
+
+        log.info("Successfuly connected to NVR.")
+
     def login(self):
-        self.logger.info("Connecting to NVR...")
-        if self.nvr.login():
-            self.logger.info("Successfuly connected to NVR.")
-        else:
-            raise ConnectionRefusedError()
+        self._login_nvr(self.nvr, self.logger)
 
     def logout(self):
         self.nvr.close()
@@ -96,12 +112,7 @@ class NVR:
         def get_thread_nvr():
             if not hasattr(thread_local, "nvr"):
                 nvr = self._create_nvr()
-                log = get_thread_logger()
-                log.info("Connecting to NVR...")
-                if nvr.login():
-                    log.info("Successfuly connected to NVR.")
-                else:
-                    raise ConnectionRefusedError()
+                self._login_nvr(nvr, get_thread_logger())
 
                 thread_local.nvr = nvr
                 with pool_lock:
