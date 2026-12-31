@@ -60,7 +60,7 @@ class NVR:
         self._login_nvr(self.nvr, self.logger)
 
     def logout(self):
-        self.nvr.close()
+        self._close_quietly(self.nvr)
 
     def get_channel_statuses(self):
         channel_statuses = self.nvr.get_channel_statuses()
@@ -171,10 +171,7 @@ class NVR:
                     future.result()
         finally:
             for nvr in active_nvrs:
-                try:
-                    nvr.close()
-                except Exception as exc:
-                    self.logger.debug(f"Error closing worker NVR connection: {exc}")
+                self._close_quietly(nvr)
 
         elapsed = monotonic() - t_start
         self.logger.info("Files downloading: done")
