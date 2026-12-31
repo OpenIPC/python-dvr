@@ -98,7 +98,7 @@ class NVR:
         active_nvrs = []
         failed_files = []  # List to collect failed downloads
 
-        size_to_download = sum(int(f['FileLength'], 0) for f in files)
+        size_kb_to_download = sum(int(f['FileLength'], 0) for f in files)
 
         def get_thread_logger():
             if not hasattr(thread_local, "logger"):
@@ -120,32 +120,38 @@ class NVR:
             return thread_local.nvr
 
         def download_single_file(file):
-            nonlocal size_to_download
+            nonlocal size_kb_to_download
 
             log = get_thread_logger()
             target_file_name = self.generateTargetFileName(file["FileName"])
-            target_file_path = f"{download_dir}/{target_file_name}"
-            size = int(file["FileLength"], 0)
+            target_path = Path(download_dir) / target_file_name
+            size_kb = int(file["FileLength"], 0)  # Expected size in KBytes
 
             try:
-                if Path(target_file_path).is_file():
-                    log.info(f"{target_file_name} : file already exists, skipping download")
-                    return
+                if target_path.is_file():
+                    # st_size is in bytes; convert to KBytes to match FileLength
+                    actual_size_kb = target_path.stat().st_size // 1024
+                    if actual_size_kb == size_kb:
+                        log.info(f"{target_file_name} : file already exists, skipping download")
+                        return
+                    else:
+                        log.warning(f"{target_file_name} : file already exists but size mismatch ({size_kb} KB instead of {actual_size_kb} KB), re-download it")
+                        target_path.unlink()
 
                 nvr = get_thread_nvr()
 
-                log.info(f"{target_file_name} : downloading [{size / 1024:.1f} MBytes]...")
+                log.info(f"{target_file_name} : downloading [{size_kb / 1024:.1f} MBytes]...")
                 time_dl = monotonic()
                 nvr.download_file(
                     file["BeginTime"],
                     file["EndTime"],
                     file["FileName"],
-                    target_file_path,
+                    str(target_path),
                 )
                 time_dl = monotonic() - time_dl
-                speed = size / max(time_dl, 1e-6)
+                speed = size_kb / max(time_dl, 1e-6)
                 with pool_lock:
-                    rem = (size_to_download - size) / 1024
+                    rem = (size_kb_to_download - size_kb) / 1024
                     log.info(f"{target_file_name} : Done [{speed:.1f} KByte/s]  {rem:.1f} MBytes more to download")
             except Exception as exc:
                 log.error(f"{target_file_name} : Error downloading file: {exc}")
@@ -154,7 +160,7 @@ class NVR:
                     failed_files.append((target_file_name, exc))
             finally:
                 with pool_lock:
-                    size_to_download -= size
+                    size_kb_to_download -= size_kb
 
         try:
             with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
