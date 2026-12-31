@@ -1,6 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import timedelta
-import itertools
+import queue
 import re
 import threading
 from time import monotonic
@@ -25,6 +25,7 @@ class NVR:
         self.logger = logger
         self.max_workers = max(1, int(max_workers))
         self.nvr = self._create_nvr()
+        self._logged_in = False
 
     def _create_nvr(self):
         nvr = DVRIPCam(
@@ -58,8 +59,10 @@ class NVR:
 
     def login(self):
         self._login_nvr(self.nvr, self.logger)
+        self._logged_in = True
 
     def logout(self):
+        self._logged_in = False
         self._close_quietly(self.nvr)
 
     def get_channel_statuses(self):
@@ -89,49 +92,26 @@ class NVR:
         return f"{fnParts[3]}_{fnParts[2]}_{fnParts[4]}{fnParts[-1]}"
 
     def save_files(self, download_dir, files):
-        self.logger.info(f"Files downloading: start (threads: {self.max_workers})")
+        if not files:
+            self.logger.info("Files downloading: no files to download")
+            return
+
+        worker_count = min(self.max_workers, len(files))
+        self.logger.info(f"Files downloading: start (threads: {worker_count})")
         t_start = monotonic()
 
-        thread_local = threading.local()
         pool_lock = threading.Lock()
-        worker_counter = itertools.count(1)
-        active_nvrs = []
+        supplemental_nvrs = []
         failed_files = []  # List to collect failed downloads
+        size_kb_to_download = sum(int(f["FileLength"], 0) for f in files)
 
-        size_kb_to_download = sum(int(f['FileLength'], 0) for f in files)
+        work_queue = queue.Queue()
+        for file in files:
+            work_queue.put(file)
 
-        def get_thread_logger():
-            if not hasattr(thread_local, "logger"):
-                with pool_lock:
-                    worker_id = next(worker_counter)
-                thread_local.logger = ThreadLoggerAdapter(
-                    self.logger, {"worker_id": worker_id}
-                )
-            return thread_local.logger
-
-        def get_thread_nvr():
-            if not hasattr(thread_local, "nvr"):
-                nvr = self._create_nvr()
-                self._login_nvr(nvr, get_thread_logger())
-
-                thread_local.nvr = nvr
-                with pool_lock:
-                    active_nvrs.append(nvr)
-            return thread_local.nvr
-
-        def retire_thread_nvr():
-            nvr = getattr(thread_local, "nvr", None)
-            if nvr is not None:
-                delattr(thread_local, "nvr")
-                with pool_lock:
-                    if nvr in active_nvrs:
-                        active_nvrs.remove(nvr)
-                self._close_quietly(nvr)
-
-        def download_single_file(file):
+        def download_with_client(nvr, is_primary, file, log):
             nonlocal size_kb_to_download
 
-            log = get_thread_logger()
             target_file_name = self.generateTargetFileName(file["FileName"])
             target_path = Path(download_dir) / target_file_name
             size_kb = int(file["FileLength"], 0)  # Expected size in KBytes
@@ -142,12 +122,23 @@ class NVR:
                     actual_size_kb = target_path.stat().st_size // 1024
                     if actual_size_kb == size_kb:
                         log.info(f"{target_file_name} : file already exists, skipping download")
-                        return
+                        return nvr
                     else:
-                        log.warning(f"{target_file_name} : file already exists but size mismatch ({size_kb} KB instead of {actual_size_kb} KB), re-download it")
+                        log.warning(
+                            f"{target_file_name} : file already exists but size mismatch "
+                            f"({size_kb} KB instead of {actual_size_kb} KB), re-download it"
+                        )
                         target_path.unlink()
 
-                nvr = get_thread_nvr()
+                if nvr is None:
+                    nvr = self._create_nvr()
+                    self._login_nvr(nvr, log)
+                    if is_primary:
+                        self.nvr = nvr
+                        self._logged_in = True
+                    else:
+                        with pool_lock:
+                            supplemental_nvrs.append(nvr)
 
                 log.info(f"{target_file_name} : downloading [{size_kb / 1024:.1f} MBytes]...")
                 time_dl = monotonic()
@@ -161,31 +152,76 @@ class NVR:
                 speed = size_kb / max(time_dl, 1e-6)
                 with pool_lock:
                     rem = (size_kb_to_download - size_kb) / 1024
-                    log.info(f"{target_file_name} : Done [{speed:.1f} KByte/s]  {rem:.1f} MBytes more to download")
+                    log.info(
+                        f"{target_file_name} : Done [{speed:.1f} KByte/s]  "
+                        f"{rem:.1f} MBytes more to download"
+                    )
+                return nvr
             except Exception as exc:
                 log.error(f"{target_file_name} : Error downloading file: {exc}")
-                retire_thread_nvr()
-                # Store failure details in a thread-safe manner
                 with pool_lock:
                     failed_files.append((target_file_name, exc))
+
+                # Retire broken session so the next task on this worker opens a fresh one
+                if nvr is not None:
+                    if is_primary:
+                        self._logged_in = False
+                        self._close_quietly(nvr)
+                    else:
+                        with pool_lock:
+                            if nvr in supplemental_nvrs:
+                                supplemental_nvrs.remove(nvr)
+                        self._close_quietly(nvr)
+                return None
             finally:
                 with pool_lock:
                     size_kb_to_download -= size_kb
 
+        def worker_loop(worker_id):
+            log = ThreadLoggerAdapter(self.logger, {"worker_id": worker_id})
+            is_primary = worker_id == 1
+
+            if is_primary:
+                nvr = self.nvr if self._logged_in else None
+            else:
+                # Authenticate before claiming any files from the queue
+                nvr = self._create_nvr()
+                try:
+                    self._login_nvr(nvr, log)
+                except ConnectionRefusedError as exc:
+                    log.warning(f"Supplemental worker login refused, exiting worker: {exc}")
+                    return
+                with pool_lock:
+                    supplemental_nvrs.append(nvr)
+
+            while True:
+                try:
+                    file = work_queue.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    nvr = download_with_client(nvr, is_primary, file, log)
+                finally:
+                    work_queue.task_done()
+
         try:
-            with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
+            with ThreadPoolExecutor(max_workers=worker_count) as executor:
                 futures = [
-                    executor.submit(download_single_file, file) for file in files
+                    executor.submit(worker_loop, worker_id)
+                    for worker_id in range(1, worker_count + 1)
                 ]
                 for future in as_completed(futures):
                     future.result()
         finally:
-            for nvr in active_nvrs:
+            # Close only supplemental worker sessions; self.nvr remains owned by NVR.logout()
+            for nvr in supplemental_nvrs:
                 self._close_quietly(nvr)
 
         elapsed = monotonic() - t_start
         self.logger.info("Files downloading: done")
-        self.logger.info(f"Download completed in {elapsed:.2f} s ({timedelta(seconds=round(elapsed))})")
+        self.logger.info(
+            f"Download completed in {elapsed:.2f} s ({timedelta(seconds=round(elapsed))})"
+        )
 
         # Raise an error if any file failed to download
         if failed_files:
