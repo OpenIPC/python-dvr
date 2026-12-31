@@ -5,7 +5,7 @@ import re
 import threading
 from time import monotonic
 from dvrip import DVRIPCam, SomethingIsWrongWithCamera
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import logging
 
 
@@ -73,7 +73,7 @@ class NVR:
         channel_titles = self.nvr.get_channel_titles()
         if "Ret" in channel_titles:
             return None
-        
+
         for i in range(min(len(channel_statuses), len(channel_titles))):
             channel_statuses[i]["Title"] = channel_titles[i]
             channel_statuses[i]["Channel"] = i
@@ -91,15 +91,58 @@ class NVR:
         fnParts = re.split(r"[/\[\]]+", filename)
         return f"{fnParts[3]}_{fnParts[2]}_{fnParts[4]}{fnParts[-1]}"
 
+    def _resolve_target_path(self, download_root, raw_filename):
+        target_file_name = self.generateTargetFileName(raw_filename)
+        if (
+            not isinstance(target_file_name, str)
+            or not target_file_name
+            or "\x00" in target_file_name
+            or "/" in target_file_name
+            or "\\" in target_file_name
+            or target_file_name in {".", ".."}
+        ):
+            raise ValueError(
+                f"Target filename must be a single safe basename: {target_file_name!r}"
+            )
+
+        posix_path = PurePosixPath(target_file_name)
+        win_path = PureWindowsPath(target_file_name)
+        if (
+            posix_path.is_absolute()
+            or win_path.is_absolute()
+            or win_path.drive
+            or win_path.root
+            or len(posix_path.parts) != 1
+            or len(win_path.parts) != 1
+        ):
+            raise ValueError(
+                f"Target filename must be a single safe basename: {target_file_name!r}"
+            )
+
+        target_path = download_root / target_file_name
+        dest_key = target_path.resolve()
+        dest_key.relative_to(download_root)
+        if dest_key == download_root:
+            raise ValueError(
+                f"Resolved target path escapes download directory: {target_file_name!r}"
+            )
+
+        return target_path, dest_key
+
     def _verify_files_to_download(self, download_dir, files):
-        download_root = Path(download_dir)
+        download_root = Path(download_dir).resolve()
         failed_files = []
         grouped_by_dest = {}
 
         for file in files:
-            target_file_name = self.generateTargetFileName(file["FileName"])
-            target_path = download_root / target_file_name
-            dest_key = target_path.resolve()
+            raw_name = file.get("FileName", "<unknown>")
+            try:
+                target_path, dest_key = self._resolve_target_path(download_root, raw_name)
+            except Exception as err:
+                self.logger.error(f"{raw_name} : Rejected unsafe target filename: {err}")
+                failed_files.append((str(raw_name), err))
+                continue
+
             file_entry = {**file, "target_path": target_path}
             grouped_by_dest.setdefault(dest_key, []).append(file_entry)
 
