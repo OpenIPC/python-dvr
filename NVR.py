@@ -3,7 +3,7 @@ from datetime import timedelta
 import os
 import queue
 import re
-import tempfile
+import secrets
 import threading
 from time import monotonic
 from dvrip import DVRIPCam, SomethingIsWrongWithCamera
@@ -133,14 +133,20 @@ class NVR:
 
     def _create_temp_file(self, target_path):
         target_path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            prefix=f".{target_path.name}.",
-            suffix=".tmp",
-            dir=str(target_path.parent),
-            delete=False,
-        ) as tmp_file:
-            return Path(tmp_file.name)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
+
+        while True:
+            candidate = target_path.with_name(
+                f".{target_path.name}.{secrets.token_hex(6)}.tmp"
+            )
+            try:
+                fd = os.open(str(candidate), flags, 0o666)
+            except FileExistsError:
+                continue
+            os.close(fd)
+            return candidate
 
     def _unlink_quietly(self, path):
         if path is None:
