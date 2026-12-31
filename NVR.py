@@ -100,6 +100,7 @@ class NVR:
             or "\x00" in target_file_name
             or "/" in target_file_name
             or "\\" in target_file_name
+            or ":" in target_file_name
             or target_file_name in {".", ".."}
         ):
             raise ValueError(
