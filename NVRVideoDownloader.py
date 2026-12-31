@@ -4,6 +4,7 @@ import json
 import logging
 import sys
 from collections import namedtuple
+from typing import Optional
 from NVR import NVR
 
 
@@ -17,7 +18,7 @@ def init_logger(log_level):
     return logger
 
 
-def parse_positive_int(value: str | None, default: int = 1):
+def parse_positive_int(value: Optional[str], default: int = 1):
     try:
         val = int(value)
         return val if val > 0 else default
