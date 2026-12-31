@@ -3,6 +3,7 @@ from datetime import timedelta
 import os
 import queue
 import re
+import tempfile
 import threading
 from time import monotonic
 from dvrip import DVRIPCam, SomethingIsWrongWithCamera
@@ -131,10 +132,19 @@ class NVR:
 
         return target_path, dest_key
 
-    def _temp_path_for(self, target_path):
-        return target_path.with_name(f"{target_path.name}.part")
+    def _create_temp_file(self, target_path):
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            prefix=f".{target_path.name}.",
+            suffix=".tmp",
+            dir=str(target_path.parent),
+            delete=False,
+        ) as tmp_file:
+            return Path(tmp_file.name)
 
     def _unlink_quietly(self, path):
+        if path is None:
+            return
         try:
             if path.is_file():
                 path.unlink()
@@ -199,14 +209,7 @@ class NVR:
         for file in unique_files:
             target_path = file["target_path"]
             target_file_name = target_path.name
-            temp_path = self._temp_path_for(target_path)
             size_kb = int(file["FileLength"], 0)  # Expected size in KBytes
-
-            if temp_path.is_file():
-                self.logger.warning(
-                    f"{target_file_name} : found leftover partial download ({temp_path.name}), cleaning up"
-                )
-                self._unlink_quietly(temp_path)
 
             if target_path.is_file():
                 # st_size is in bytes; convert to KBytes to match FileLength
@@ -266,7 +269,7 @@ class NVR:
 
                 target_path = file["target_path"]
                 target_file_name = target_path.name
-                temp_path = self._temp_path_for(target_path)
+                temp_path = None
                 size_kb = int(file["FileLength"], 0)  # Expected size in KBytes
 
                 try:
@@ -280,7 +283,7 @@ class NVR:
                             with pool_lock:
                                 supplemental_nvrs.append(nvr)
 
-                    self._unlink_quietly(temp_path)
+                    temp_path = self._create_temp_file(target_path)
 
                     log.info(f"{target_file_name} : downloading [{size_kb / 1024:.1f} MBytes]...")
                     time_dl = monotonic()
