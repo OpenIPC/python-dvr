@@ -91,29 +91,88 @@ class NVR:
         fnParts = re.split(r"[/\[\]]+", filename)
         return f"{fnParts[3]}_{fnParts[2]}_{fnParts[4]}{fnParts[-1]}"
 
+    def _verify_files_to_download(self, download_dir, files):
+        download_root = Path(download_dir)
+        failed_files = []
+        grouped_by_dest = {}
+
+        for file in files:
+            target_file_name = self.generateTargetFileName(file["FileName"])
+            target_path = download_root / target_file_name
+            dest_key = target_path.resolve()
+            file_entry = {**file, "target_path": target_path}
+            grouped_by_dest.setdefault(dest_key, []).append(file_entry)
+
+        unique_files = []
+        for entries in grouped_by_dest.values():
+            deduped = []
+            seen_signatures = set()
+            for file_entry in entries:
+                sig = (
+                    file_entry["FileName"],
+                    file_entry.get("BeginTime"),
+                    file_entry.get("EndTime"),
+                    int(file_entry["FileLength"], 0),
+                )
+                if sig not in seen_signatures:
+                    seen_signatures.add(sig)
+                    deduped.append(file_entry)
+                else:
+                    self.logger.debug(
+                        f"{file_entry['target_path'].name} : "
+                        f"duplicate entry skipped ({file_entry['FileName']})"
+                    )
+
+            if len(deduped) > 1:
+                target_name = deduped[0]["target_path"].name
+                sources = ", ".join(f["FileName"] for f in deduped)
+                err = ValueError(
+                    f"Destination path collision for '{target_name}' from distinct sources: {sources}"
+                )
+                self.logger.error(f"{target_name} : {err}")
+                failed_files.append((target_name, err))
+                continue
+
+            unique_files.append(deduped[0])
+
+        return unique_files, failed_files
+
     def save_files(self, download_dir, files):
         if not files:
             self.logger.info("Files downloading: no files to download")
             return
 
-        worker_count = min(self.max_workers, len(files))
+        unique_files, failed_files = self._verify_files_to_download(download_dir, files)
+
+        if not unique_files:
+            self.logger.info("Files downloading: no valid unique files to download")
+            if failed_files:
+                failed_names = ", ".join(name for name, _ in failed_files)
+                raise RuntimeError(
+                    f"Failed to download {len(failed_files)} of {len(files)} files: {failed_names}"
+                )
+            return
+
+        size_kb_to_download = sum(int(f["FileLength"], 0) for f in unique_files)
+
+        self.logger.info(f"Unique files found: {len(unique_files)}. Total size: {size_kb_to_download/1024:.1f}M")
+
+        worker_count = min(self.max_workers, len(unique_files))
         self.logger.info(f"Files downloading: start (threads: {worker_count})")
         t_start = monotonic()
 
         pool_lock = threading.Lock()
         supplemental_nvrs = []
-        failed_files = []  # List to collect failed downloads
-        size_kb_to_download = sum(int(f["FileLength"], 0) for f in files)
 
         work_queue = queue.Queue()
-        for file in files:
+        for file in unique_files:
             work_queue.put(file)
 
         def download_with_client(nvr, is_primary, file, log):
             nonlocal size_kb_to_download
 
-            target_file_name = self.generateTargetFileName(file["FileName"])
-            target_path = Path(download_dir) / target_file_name
+            target_path = file["target_path"]
+            target_file_name = target_path.name
             size_kb = int(file["FileLength"], 0)  # Expected size in KBytes
 
             try:
