@@ -27,17 +27,16 @@ class NVR:
         self.logger = logger
         self.max_workers = max(1, int(max_workers))
         self.nvr = self._create_nvr()
+        if self.logger.level <= logging.DEBUG:
+            self.nvr.debug()
         self._logged_in = False
 
     def _create_nvr(self):
-        nvr = DVRIPCam(
+        return DVRIPCam(
             self.host_ip,
             user=self.user,
             password=self.password,
         )
-        if self.logger.level <= logging.DEBUG:
-            nvr.debug()
-        return nvr
 
     def _close_quietly(self, nvr):
         try:
@@ -270,6 +269,7 @@ class NVR:
                 target_path = file["target_path"]
                 target_file_name = target_path.name
                 temp_path = None
+                replaced = False
                 size_kb = int(file["FileLength"], 0)  # Expected size in KBytes
 
                 try:
@@ -297,6 +297,7 @@ class NVR:
                         raise RuntimeError("Downloaded file is empty or missing")
 
                     os.replace(str(temp_path), str(target_path))
+                    replaced = True
                     time_dl = monotonic() - time_dl
                     speed = size_kb / max(time_dl, 1e-6)
                     with pool_lock:
@@ -307,7 +308,6 @@ class NVR:
                         )
                     return nvr
                 except Exception as exc:
-                    self._unlink_quietly(temp_path)
                     log.error(f"{target_file_name} : Error downloading file: {exc}")
                     with pool_lock:
                         failed_files.append((target_file_name, exc))
@@ -324,6 +324,8 @@ class NVR:
                             self._close_quietly(nvr)
                     return None
                 finally:
+                    if not replaced:
+                        self._unlink_quietly(temp_path)
                     with pool_lock:
                         size_kb_to_download -= size_kb
 
