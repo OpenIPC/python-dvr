@@ -132,6 +132,7 @@ class NVR:
         return target_path, dest_key
 
     def _create_temp_file(self, target_path):
+        target_path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
             mode="wb",
             prefix=f".{target_path.name}.",
